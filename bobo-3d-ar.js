@@ -4,10 +4,24 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { USDZExporter } from "three/addons/exporters/USDZExporter.js";
 
-const MODEL_URL = "./assets/models/bobo-lantern.glb?v=2";
-const META_URL = "./assets/models/bobo-meta.json?v=2";
-const BODY_MASK_URL = "./assets/models/body-emissive-mask.png?v=2";
-const EYE_MASK_URL = "./assets/models/eye-emissive-mask.png?v=2";
+const MODEL_VER = "?v=2";
+let resolvedModelBasePromise = null;
+
+async function resolveModelBasePath() {
+  if (resolvedModelBasePromise) return resolvedModelBasePromise;
+  resolvedModelBasePromise = (async () => {
+    for (const base of ["./assets/models", "./models"]) {
+      try {
+        const res = await fetch(`${base}/bobo-meta.json${MODEL_VER}`);
+        if (res.ok) return base;
+      } catch {
+        // try next candidate path
+      }
+    }
+    return "./assets/models";
+  })();
+  return resolvedModelBasePromise;
+}
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -26,6 +40,17 @@ async function loadSharedAssets() {
   if (sharedAssetsPromise) return sharedAssetsPromise;
 
   sharedAssetsPromise = (async () => {
+    const base = await resolveModelBasePath();
+    const modelUrl = `${base}/bobo-lantern.glb${MODEL_VER}`;
+    const metaUrl = `${base}/bobo-meta.json${MODEL_VER}`;
+    const bodyMaskUrl = `${base}/body-emissive-mask.png${MODEL_VER}`;
+    const eyeMaskUrl = `${base}/eye-emissive-mask.png${MODEL_VER}`;
+
+    const mv = $("#boboModelViewer");
+    if (mv && mv.getAttribute("src") !== modelUrl) {
+      mv.setAttribute("src", modelUrl);
+    }
+
     const gltfLoader = new GLTFLoader();
     const texLoader = new THREE.TextureLoader();
 
@@ -46,14 +71,14 @@ async function loadSharedAssets() {
 
     const loadGlb = () =>
       new Promise((resolve, reject) => {
-        gltfLoader.load(MODEL_URL, resolve, undefined, reject);
+        gltfLoader.load(modelUrl, resolve, undefined, reject);
       });
 
     const [meta, gltf, bodyMask, eyeMask] = await Promise.all([
-      fetch(META_URL).then((r) => (r.ok ? r.json() : DEFAULT_META)).catch(() => DEFAULT_META),
+      fetch(metaUrl).then((r) => (r.ok ? r.json() : DEFAULT_META)).catch(() => DEFAULT_META),
       loadGlb(),
-      loadTex(BODY_MASK_URL),
-      loadTex(EYE_MASK_URL)
+      loadTex(bodyMaskUrl),
+      loadTex(eyeMaskUrl)
     ]);
 
     return { meta, gltf, bodyMask, eyeMask };
@@ -652,10 +677,12 @@ function showCameraFallback(title, desc) {
   const fbTitle = $("#boboCamFallbackTitle");
   const fbDesc = $("#boboCamFallbackDesc");
   const reticle = $("#boboCamReticle");
+  const statusEl = $("#boboCamStatusText");
   if (fbTitle) fbTitle.textContent = title;
   if (fbDesc) fbDesc.textContent = desc;
   if (fb) fb.hidden = false;
   if (reticle) reticle.hidden = true;
+  if (statusEl) statusEl.textContent = title;
 }
 
 async function ensureCameraWebgl() {
@@ -846,11 +873,22 @@ async function startLiveCameraAr() {
       video.play().catch(() => {});
     }
 
-    const ctx = await ensureCameraWebgl();
-    if (myReq !== camReqSeq) return;
-    if (ctx) {
-      ctx.resize();
-      ctx.syncBobo();
+    if (statusEl) statusEl.textContent = "카메라 연결됨 · 3D 모델 준비 중...";
+    try {
+      const ctx = await ensureCameraWebgl();
+      if (myReq !== camReqSeq) return;
+      if (ctx) {
+        ctx.resize();
+        ctx.syncBobo();
+      }
+    } catch (modelErr) {
+      if (myReq !== camReqSeq) return;
+      console.error("[AR Camera] 3D model load failed:", modelErr);
+      showCameraFallback(
+        "3D 모델 파일을 불러오지 못했습니다",
+        "카메라는 연결되었지만 보보 랜턴 3D 모델(assets/models/bobo-lantern.glb)을 찾을 수 없습니다. 서버에 assets/models 폴더가 올라가 있는지 확인해 주세요."
+      );
+      return;
     }
 
     if (reticle) reticle.hidden = arExpState.placed;
@@ -1173,3 +1211,10 @@ function bindEvents() {
 
 bindEvents();
 syncStudioControlsUI();
+resolveModelBasePath().then((base) => {
+  const mv = $("#boboModelViewer");
+  const modelUrl = `${base}/bobo-lantern.glb${MODEL_VER}`;
+  if (mv && mv.getAttribute("src") !== modelUrl) {
+    mv.setAttribute("src", modelUrl);
+  }
+});
